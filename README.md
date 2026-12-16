@@ -15,12 +15,12 @@ Classification runs independently in 31 regions, each adapted to its biome's spe
 ## Public data
 | Product | Earth Engine asset |
 |---|---|
-| Monthly surface water | `projects/mapbiomas-public/assets/bolivia/water/collection4/mapbiomas_bolivia_collection4_water_monthly_v1` |
-| Annual surface water | `projects/mapbiomas-public/assets/bolivia/water/collection4/mapbiomas_bolivia_collection4_water_v1` |
+| Monthly water | `projects/mapbiomas-public/assets/bolivia/water/collection4/mapbiomas_bolivia_collection4_water_monthly_v1` |
+| Annual water | `projects/mapbiomas-public/assets/bolivia/water/collection4/mapbiomas_bolivia_collection4_water_v1` |
 | Annual water bodies | `projects/mapbiomas-public/assets/bolivia/water/collection4/mapbiomas_bolivia_collection4_water_bodies_v1` |
-| Annual glacier cover | `projects/mapbiomas-public/assets/bolivia/water/collection4/mapbiomas_bolivia_collection4_glacier_v1` |
-| Annual snow cover | `projects/mapbiomas-public/assets/bolivia/water/collection4/mapbiomas_bolivia_collection4_snow_v1` |
-| Glacier and snow cover | `projects/mapbiomas-public/assets/bolivia/water/collection4/mapbiomas_bolivia_collection4_glaciar_and_snow_v1` |
+| Annual glacier | `projects/mapbiomas-public/assets/bolivia/water/collection4/mapbiomas_bolivia_collection4_glacier_v1` |
+| Annual snow | `projects/mapbiomas-public/assets/bolivia/water/collection4/mapbiomas_bolivia_collection4_snow_v1` |
+| Glacier and snow | `projects/mapbiomas-public/assets/bolivia/water/collection4/mapbiomas_bolivia_collection4_glaciar_and_snow_v1` |
 
 
 ## Contact
