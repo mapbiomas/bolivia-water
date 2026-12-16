@@ -1,0 +1,406 @@
+/** 
+ * Step 2
+ * Mask commission errors by biome
+ * 
+ * MapBiomas Water 2026 
+ * Collection 4 - Team: E. Mollinedo, Y. Varon
+ * 
+ * MapBiomas Bolivia 
+ * Fundación Amigos de la Naturaleza
+**/  
+
+/*
+****************************************************
+  SECTION 1: Setting input parameters
+****************************************************
+*/
+
+var geometry = geometry3,soil_mask 
+var pais_name = 'Bolivia'
+// var years = [1985,1986,1987,1994,2008,2016,2025];
+var years = ee.List.sequence(1985,1990).getInfo() 
+var version = 1  // version de salida
+var cloud_cover = 70
+
+var region_interes = 'Chaco'
+
+var reg_clasif = {'Amazonia-baja':[20201,20202,20203,20204,20205,20206,20207,20208,20209,20210],
+'Chiquitano':[21001,21002,21003,21004],
+'Pantanal':[20501,20502],
+'Chaco':[21101,21102,21103,21104],
+'Tucumano':[21201],
+'Andes':[20601,20602,20603,20604,20605,20606,20607],
+// 'Andes-glaciar':[20601],
+// 'Andes':[20602,20603,20604],
+// 'Andes-transicion':[20605,20606,20607],
+'Amazonia-alta':[20101,20102,20103],
+}
+
+var vis = {
+      // Map_addLayer: true,
+      // listbandMonth: ['w_1','w_2', 'w_3','w_4','w_5','w_6','w_7','w_8','w_9','w_10','w_11', 'w_12']
+      listbandMonth: ['w_4','w_5',/*'w_8','w_10',*/'w_12']
+  }
+
+var asset_col4 = 'projects/mapbiomas-bolivia/assets/WATER/COLLECTION-4/01-SURFACE/01-classification-v2'
+
+var modules = {
+  andes_cloudShadow: require('users/fancapacitacion1/MBAgua_C4:04-GITHUB/01_WATER_C4_2025/01-SURFACE/step-0-module-andes-cloudShadow'), 
+  andes_cloudScore: require('users/fancapacitacion1/MBAgua_C4:04-GITHUB/01_WATER_C4_2025/01-SURFACE/step-0-module-andes-cloudScore'),  
+  andes_sur_cloudScore: require('users/fancapacitacion1/MBAgua_C4:04-GITHUB/01_WATER_C4_2025/01-SURFACE/step-0-module-andes-sur-cloudScore'),  
+  lowlands_cloudScore: require('users/fancapacitacion1/MBAgua_C4:04-GITHUB/01_WATER_C4_2025/01-SURFACE/step-0-module-lowlands-cloudScore'),
+  lowlands_cloudShadow: require('users/fancapacitacion1/MBAgua_C4:04-GITHUB/01_WATER_C4_2025/01-SURFACE/step-0-module-lowlands-cloudShadow'),
+  lowlands_tucumano: require('users/fancapacitacion1/MBAgua_C4:04-GITHUB/01_WATER_C4_2025/01-SURFACE/step-0-module-lowlands-tucumano'),  // por actualizar
+};
+
+var module_apply = modules.andes_cloudShadow
+
+var param_export = {
+  exportAgua: true,
+  version:    1,
+  asset_path: 'projects/mapbiomas-bolivia/assets/WATER/COLLECTION-4/01-SURFACE/02-mask-biome'
+}
+
+
+
+
+/*
+****************************************************
+  SECTION 2: Layers 
+****************************************************
+*/
+
+var paises = ee.FeatureCollection("projects/mapbiomas-raisg/DATOS_AUXILIARES/VECTORES/paises-4");
+var pais = paises.filter(ee.Filter.eq('pais', pais_name));  
+
+// var regionMask = ee.FeatureCollection('projects/mapbiomas-raisg/PRODUCTOS/AGUA/DATOS_AUXILIARES/TEMP/bigGrids_' + pais_name);
+var reg = ee.FeatureCollection('projects/mapbiomas-bolivia/assets/WATER/AUXILIARY_DATA/VECTOR/regiones_clasificacion_col4_buff2km')
+
+var region = reg.filter(ee.Filter.inList('id', reg_clasif[region_interes]))
+
+var regionMask = region
+  .reduceToImage({
+    properties: ["id"],
+    reducer: ee.Reducer.first()
+});
+
+// Map.addLayer(region,{},'region',false)
+// Map.addLayer(regionMask,{},'regionMask',false)
+
+var srtm = ee.Image("USGS/SRTMGL1_003");
+var slopes = ee.Terrain.slope(srtm);
+
+
+// var hand30_1000 = ee.Image('users/gena/GlobalHAND/30m/hand-1000')
+var hand30_1000 = ee.Image('projects/mapbiomas-bolivia/assets/WATER/AUXILIARY_DATA/RASTER/hand30_1000_slppost4_andesTranGlaciar')
+var slppost2 = ee.Image("projects/mapbiomas-raisg/MOSAICOS/slppost2_30_v3");
+var rios_delgados = ee.Image("projects/mapbiomas-bolivia/assets/WATER/AUXILIARY_DATA/RASTER/Rios_delgados").unmask(9)
+
+
+// Build the final exported classification 
+
+var lits_imgs = ee.ImageCollection(asset_col4).filter(ee.Filter.eq('version',1))
+
+// Para casos donde las versiones de las regiones son diferentes
+// var lits_imgs = ee.ImageCollection([])
+// tableRegions.forEach(function(ele){
+  
+// if (ele[2]===1){
+//     var col4 = ee.ImageCollection(asset_col4).filter(ee.Filter.eq('version',ele[1]))
+//     //var col3 = ee.ImageCollection(asset_col3).filter(ee.Filter.stringEndsWith('system:index',ele[0]+'_1'))
+//     lits_imgs = lits_imgs.merge(col4)//.merge(col3)
+//   }
+// })
+
+
+
+/*
+****************************************************
+  SECTION 3: Visualisations
+****************************************************
+*/
+// LULC
+var palette1 = [
+    //0       1         2         3         4         5          6      
+    'ffffff', '129912', '1f4423', '1f8d49', '7dc975', '687537', '026975',//6
+    '29eee4', '77a605', '935132', '14f8fa', '519799', 'd6bc74', 'd89f5c',//13 'bbfcac' la 10 antigua
+    'ffffb2', 'edde8e', 'f6b26b', 'f99f40', 'E974ED', 'd5a6bd', 'c27ba0',//20
+    'ffefc3', 'ea9999', 'ffa07a', 'aa0000', 'ff8585', '0000ff', 'd5d5e5',//27
+    'dd497f', 'ffaa5f', 'ff0000', '8a2be2', '968c46', '2532e4', '93dfe6',//34
+    'dd497f', 'b2ae7c', 'af2a2a', '8a2be2', 'f5b3c8', '0000ff', '4fd3ff',//41
+    'dd497f', 'b2ae7c', 'af2a2a', '8a2be2', '968c46', '0000ff', '4fd3ff',//48
+    'dd497f', 'b2ae7c', 'af2a2a', '8a2be2', '968c46', '0000ff', '4fd3ff',//55
+    'dd497f', 'b2ae7c', 'af2a2a', '8a2be2', '968c46', 'f5d5d5', 'efffea',//62
+    'dd497f', 'b2ae7c', 'af2a2a', 'a89358', '968c46', 'ff99b9', '4fd3ff',//69
+    'dd497f', 'b2ae7c', 'c1799c', '8a2be2', '968c46', '0000ff', '4fd3ff',//76
+    'dd497f', 'b2ae7c', 'af2a2a', '8a2be2', 'c8c099', '66b2a3', '4fd3ff',//83
+  ];
+var vis_lulc = {
+      'min': 0,
+      'max': 83,
+      'palette':palette1
+  };
+
+// frequency palette 
+var colorRamp = ['ffffff','02ffe8','0417ff','000da7'];
+
+
+var palette_detec = 'paleta_2' // pal-1 - original  palette /  pal-2 - new palette  
+var pal = {
+  'paleta_1':['0000ff','009900','009900','ffffff','000000','ff0000','ff0000','c6c6c6','ffff00'],
+  'paleta_2':['0000ff','009900','5af100','ffffff','000000','ff0000','ff60c7','c6c6c6','ffff00'],
+}
+var vis_detec = pal[palette_detec]
+
+// mosaics
+var vis_image = {
+   opacity: 1,
+   bands: ['swir1', 'nir', 'red'],
+   gain: [0.08, 0.06, 0.2],
+   gamma: 0.65
+ };
+
+
+/*
+****************************************************
+  SECTION 4: Get collection
+****************************************************
+*/
+// Compute index
+var get_csf = module_apply.csf;
+var get_NDWImf = module_apply.NDWImf;
+var get_mNDWI = module_apply.mNDWI; 
+
+var get_Collection = module_apply.get_Collection2;
+var Collection = get_Collection(region,cloud_cover,years).map(get_csf)
+                                                          .map(get_NDWImf)
+                                                          .map(get_mNDWI);
+
+// print('Collection size', Collection.size())
+
+var escenasExcluir = ee.List([
+  // 'LT05_230073_20101109', // chaco 2010
+  // 'LT05_232069_19870905', // Moxos 1987-9
+  
+  // Moxos 2024-9
+  'LC08_231069_20240919',
+  'LC08_231070_20240919',
+  'LC08_232069_20240910',
+  'LC08_233069_20240901', 
+
+  // SC 2024-9
+  'LC08_231070_20240919',
+  'LC08_231071_20240903',
+  'LC08_231071_20240919',
+  'LC09_230071_20240904',
+  'LC09_231070_20240911',
+  'LC09_231070_20240927',
+  'LC09_231071_20240911',
+  
+  //20501
+  'LT05_229071_19870815',
+  'LT05_228071_19870808',
+  'LT05_228072_19870808',
+  'LT05_228071_19870909',
+  'LT05_228071_19870925',
+  'LT05_228072_19870909',
+  'LT05_228072_19870925',
+  'LT05_228071_19880810',
+  'LT05_228072_19880810',
+  'LT05_228071_19880911',
+
+  ]);
+
+Collection = Collection.filter(ee.Filter.inList('real_id', escenasExcluir).not())
+// print('Collection size filtrada', Collection.size())
+
+
+
+/*
+****************************************************
+  SECTION 5: Main functions
+****************************************************
+*/
+
+// for (var i=0; i<years.length; i++) {
+years.forEach(function(year){
+  // var year = years[i];
+  var start_y = ee.Date.fromYMD(year, 1, 1);
+  var end_y = start_y.advance(1, 'year');
+  
+  var end_y2 = start_y.advance(2, 'year');
+  
+  var CollectionYear = Collection.filterDate(start_y, end_y)
+  var CollectionYear_vacios = Collection.filterDate(end_y, end_y2)
+
+  
+  var shade_year = CollectionYear.select('shade').median();
+  var soil_year = CollectionYear.select('soil').median();
+  var gv_year = CollectionYear.select('gv').median();
+  var cloud_year = CollectionYear.select('cloud').median()
+  // var cloud_yearMin = CollectionYear.select('cloud').min()
+  // var cloud_yearMax = CollectionYear.select('cloud').max()
+  
+  var csf_percentiles = CollectionYear.select('csf').reduce(ee.Reducer.percentile([75,80,85]));
+  var csf_year = CollectionYear.select('csf').median();
+  var csf_year_p75 = csf_percentiles.select('csf_p75')
+  var csf_year_p85 = csf_percentiles.select('csf_p85')
+  
+  var csf_percentiles_vacios = CollectionYear_vacios.select('csf').reduce(ee.Reducer.percentile([75,80,85]));
+  var csf_year_p75_vacios = csf_percentiles_vacios.select('csf_p75')
+  var csf_year_p85_vacios = csf_percentiles_vacios.select('csf_p85')
+  var csf_yearMax = CollectionYear.select('csf').max();
+  
+  
+  var csf_year_p75_fill = csf_year_p75_vacios.blend(csf_year_p75)
+  var csf_year_p85_fill = csf_year_p85_vacios.blend(csf_year_p85)
+  
+  // var csf_year_p85_fill;
+  // year == 1985 ? csf_year_p85_fill = csf_year_p85_vacios.blend(csf_year_p85).blend(ee.Image().paint(exclu_solo1985,0.1))
+  //             : csf_year_p85_fill = csf_year_p85_vacios.blend(csf_year_p85)
+  
+  
+  // var ndwi_mcfeeters_year = CollectionYear.select('ndwi_mcfeeters').median();
+  
+  var mndwi_year = CollectionYear.select('mndwi').median();
+  var mndwi_yearMax = CollectionYear.select('mndwi').max();
+  var mndwi_year_p80 = CollectionYear.select('mndwi').reduce(ee.Reducer.percentile([80]));
+  
+   
+  if(param_export.exportAgua === false){
+    Map.addLayer(CollectionYear.median(),{"bands":["swir1","nir","red"],"min":200,"max":4000},'MOSAIC-'+year,false);
+    Map.addLayer(CollectionYear.median(), vis_image, 'MOSAICO vis2-'+year,false)
+    
+    Map.addLayer(csf_year,{min:0, max: 0.5, palette:['coral','yellow']},'csf_year - '+year, false)
+    Map.addLayer(csf_yearMax,{min:0.3, max: 0.5, palette:['coral','yellow']},'csf_yearMax - '+year, false)
+    // Map.addLayer(csf_year_p75,{min:0.3, max: 0.5, palette:['coral','yellow']},'csf_year_p75 - '+year, false)
+    Map.addLayer(csf_year_p75,{min:0.35, max: 0.5, palette:['coral','yellow']},'csf_year_p75 - '+year, false)
+    Map.addLayer(csf_year_p85,{min:0.3, max: 0.5, palette:['coral','yellow']},'csf_year_p85 - '+year, false)
+    // Map.addLayer(csf_year_p75_fill,{min:0.45, max: 0.5, palette:['coral','yellow']},'csf_year_p75_fill - '+year, false)
+    // Map.addLayer(csf_year_p85_fill,{min:0.35, max: 0.5, palette:['coral','yellow']},'csf_year_p85_fill - '+year, false)
+    
+    Map.addLayer(gv_year,{min:20, max: 40, palette:['coral','yellow']},'gv_year - '+year, false)
+    Map.addLayer(soil_year,{min:0, max: 20, palette:['coral','yellow']},'soil_year - '+year, false)
+    // Map.addLayer(cloud_year,{min:0, max: 7,palette:['coral','yellow']},'cloud_year - '+year, false)
+    // Map.addLayer(cloud_yearMax,{min:0, max: 15, palette:['coral','yellow']},'cloud_yearMax - '+year, false)
+    // Map.addLayer(cloud_yearMin,{min:0, max: 5, palette:['coral','yellow']},'cloud_yearMin - '+year, false)
+    
+    Map.addLayer(mndwi_year,{min:700, max: 1100, palette:['coral','yellow']},'mndwi median - '+year, false)
+    // Map.addLayer(mndwi_yearMax,{min:700, max: 800, palette:['coral','yellow']},'mndwi_yearMax - '+year, false)
+    Map.addLayer(mndwi_year_p80,{min:700, max: 800, palette:['coral','yellow']},'mndwi_year_p80 - '+year, false)
+    
+    // Map.addLayer(ndwi_mcfeeters_year,{min:700, max: 1100, palette:['coral','yellow']},'ndwi_mcfeeters median - '+year, false)
+  }
+
+  // LULC col3
+  var  mapbiomas = ee.Image('projects/mapbiomas-bolivia/assets/LAND-COVER/COLLECTION-3/INTEGRATION/country-integration/bolivia-8')
+
+  mapbiomas = mapbiomas.addBands(mapbiomas.select('classification_2024').rename('classification_2025'))
+                       .select('classification_'+year)
+                       .selfMask()
+
+  Map.addLayer(mapbiomas, vis_lulc ,'mapbiomas-'+year,false)
+  // Map.addLayer(mapbiomas.eq(30).selfMask(),{palette:['red']},'LULC c30 - '+ year, false)
+  // Map.addLayer(mapbiomas.eq(24).selfMask(),{palette:['red']},'LULC c24 - '+ year, false)
+
+
+  //-----------------------------------------------------------------------------------------------------------------------------------------
+  
+  var water = lits_imgs.filter(ee.Filter.eq('year',year)).mosaic().selfMask()
+  
+  var freq_year = water.gte(1).and(water.lte(3)).reduce('sum').selfMask().rename('freq');  
+
+  // var mean_freq_img = tables_merged.reduceToImage(['mean_freq'], ee.Reducer.firstNonNull());
+  // var srtm_mean_img = tables_merged.reduceToImage(['mean_srtm'], ee.Reducer.firstNonNull());
+  
+  // var ok_img = mean_freq_img.gte(threshold_freq_mean).and(srtm_mean_img.lt(threshold_srtm_mean));
+  // ok_img = ok_img.addBands(freq_year.gte(threshold_freq_recap).and(srtm_mean_img.lt(threshold_srtm_mean))).reduce(ee.Reducer.max());
+    
+  var months = [1,2,3,4,5,6,7,8,9,10,11,12];
+  
+  var water_month_col = months.map(function (month) {
+    
+    var water_month = water.select('w_' + month);
+  
+    // 1° teste 
+    // var mask_freq = ok_img.eq(0).selfMask();
+    
+    // 2° teste 
+    var water_classif = water_month.gte(1).and(water_month.lte(3))
+    
+    var detet   = water_month.where(water_classif.and(csf_year_p85_fill.lt(0.3)), 4) // ama baja 
+                             .where(water_classif.and(mapbiomas.eq(24)).and(soil_year.gt(16)), 4)  // zonas urbanas 
+                             .where(water_classif.and(mapbiomas.eq(25)).and(soil_year.gt(16)), 4)  // zonas urbanas 
+                             .where(water_classif.and(mapbiomas.eq(3)).and(csf_year_p75_fill.lt(0.4)).and(rios_delgados.gt(3)), 4)  // ama baja 
+                             .where(water_classif.and(mapbiomas.eq(6)).and(csf_year_p75_fill.lt(0.4)).and(rios_delgados.gt(3)), 4)  // ama baja 
+                             .where(water_classif.and(mapbiomas.eq(18)).and(csf_year_p75_fill.lt(0.4)).and(rios_delgados.gt(3)), 4)  // ama baja 
+                             .where(water_classif.and(mapbiomas.eq(3)).and(gv_year.gt(12)).and(rios_delgados.gt(3)), 4)  // ama baja 
+                             .where(water_classif.and(srtm.gt(350)).and(rios_delgados.gt(3)), 4)  // ama baja 
+                            // .where(mapbiomas.eq(3).and(mndwi_year.lt(600)), 4) // para andes 
+                            // .where(mapbiomas.eq(81).and(mndwi_year.lt(600)), 4) // para andes 
+                            // .where(srtm.gt(4800), 4) // para andes sur 
+                            //.where(csf_year.lt(0.05), 4) // solo andes
+
+    // var water0 = detet.blend(fil_1).blend(fil_2);
+
+    // return water_month.blend(water0).rename('w_' + month).set('system:index', 'w_' + month);
+    return detet.rename('w_' + month).set('system:index', 'w_' + month);
+  })
+
+  water_month_col = ee.ImageCollection.fromImages(water_month_col);
+  
+  var water_img = water_month_col.toBands().select(0,1,2,3,4,5,6,7,8,9,10,11)
+                                .rename('w_1', 'w_2', 'w_3', 'w_4', 'w_5', 'w_6', 'w_7', 'w_8', 'w_9', 'w_10', 'w_11', 'w_12').set('year', year)
+                                // .updateMask(regionMask)
+  
+  // var exclusionRegions =  ee.FeatureCollection(poly_exclu).reduceToImage(['clase'], ee.Reducer.first()).eq(1)
+  // print('exclusionRegions',exclusionRegions)
+
+
+  if(param_export.exportAgua == false){
+    vis.listbandMonth.forEach(function(bandMonth){
+          Map.addLayer(water.select(bandMonth),{min:1, max:9, palette: vis_detec},'clasif - '+bandMonth,false);
+          Map.addLayer(water_img.select(bandMonth),{min:1, max:9, palette: vis_detec},'clasif mask -'+bandMonth,false);
+    });
+  }
+  
+    var img_input_freq = water_img.gte(1).and(water_img.lte(3)).selfMask().reduce(ee.Reducer.sum());
+    
+    // var img_input_annual = img_input_freq.gte(6).selfMask();
+    
+    // var colorRamp = ['ffffff','02ffe8','0417ff','000da7'];
+    Map.addLayer(freq_year, {palette: colorRamp, min:0, max:12}, 'freq_classif - '+ year,false);
+    Map.addLayer(img_input_freq, {palette: colorRamp, min:0, max:12}, 'freq Mask - '+ year,false);
+    // Map.addLayer(img_input_annual, {palette: 'blue'}, 'annual - '+year,false)
+    
+
+  if (param_export.exportAgua){
+    water_img = water_img.set('year', year)
+                       .set('version', version)
+                       .set('biome', region_interes)
+                       .set('country', pais_name)
+                       .set('step', '2-mask')
+
+    Export.image.toAsset({
+      image: water_img.updateMask(regionMask).byte(), 
+      description: 'water-mask-'+ region_interes + '-' + year,  
+      assetId: param_export.asset_path + '/' + region_interes + '-water-' + year,
+      region: region.bounds(), 
+      scale: 30,
+      pyramidingPolicy: {
+          '.default': 'mode'
+      },
+      maxPixels: 1e13
+    });
+  }
+// }
+})
+
+var paletteHand = ['023858', '006837', '1a9850', '66bd63', 'a6d96a', 'd9ef8b', 'ffffbf', 'fee08b', 'fdae61', 'f46d43', 'd73027'];
+var vis = {min: 1, max: 150, palette: paletteHand}
+Map.addLayer(hand30_1000, vis, 'HAND 1000, 30m', false)
+Map.addLayer(slppost2,{"min":0,"max":10,"palette":["0617ff","108fff","16fff6","14ff33","cdff12","f9ff0c","ffc416","ff0000"]},'slppost2',false)
+Map.addLayer(rios_delgados.selfMask(),{min:1, max:5, palette:['cyan','yellow','white','magenta','black']},'rios_delgados',false)
+
+Map.addLayer(srtm,{},'Altitude',false)
+Map.addLayer(region.style({fillColor: '00000001'}),{},'region')

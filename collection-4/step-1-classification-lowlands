@@ -1,0 +1,719 @@
+/** 
+ * Step 1 
+ * Script for classification based on Fuzzy logic
+ * Parameters for classification by region:
+ * https://docs.google.com/spreadsheets/d/1xR91IvtDtki7bipOFwpkKX2jBNTHb0QzR0csUxgux1s/edit?usp=sharing
+ * 
+ * MapBiomas Water 2026 
+ * Collection 4 - Team: E. Mollinedo, Y. Varon
+ * 
+ * MapBiomas Bolivia 
+ * Fundación Amigos de la Naturaleza
+**/  
+
+/*
+****************************************************
+  SECTION 1: Setting input parameters
+****************************************************
+*/
+var methodology_fuzzy = 'lowlands' // 'lowlands' or 'andes'  
+var pais_name = 'Bolivia'
+var years = ee.List.sequence(2019,2025).getInfo()
+var regionId = [20203]  // Note: export only 1 region
+var cloud_cover = 60; 
+var listbandMonth = ['w_3','w_9']  // visualization
+
+ 
+var hand90_1000 = ee.Image('users/gena/GlobalHAND/90m-global/hand-1000')
+var hand30_1000 = ee.Image('users/gena/GlobalHAND/30m/hand-1000')
+var slppost2 = ee.Image("projects/mapbiomas-raisg/MOSAICOS/slppost2_30_v3");
+var rios_delgados = ee.Image("projects/mapbiomas-bolivia/assets/WATER/AUXILIARY_DATA/RASTER/Rios_delgados");
+
+
+var param_export = {
+  exportAgua: true,
+  version:    1,
+  asset_path: 'projects/mapbiomas-bolivia/assets/WATER/COLLECTION-4/01-SURFACE/01-classification-v2'
+}
+
+var modules = {
+  andes_cloudShadow: require('users/fancapacitacion1/MBAgua_C4:04-GITHUB/01_WATER_C4_2025/01-SURFACE/step-0-module-andes'), // por actualizar
+  andes_cloudScore: require('users/fancapacitacion1/MBAgua_C4:04-GITHUB/01_WATER_C4_2025/01-SURFACE/step-0-module-andes-sur'),  // por actualizar
+  lowlands_cloudScore: require('users/fancapacitacion1/MBAgua_C4:04-GITHUB/01_WATER_C4_2025/01-SURFACE/step-0-module-lowlands-cloudScore'),
+  lowlands_cloudShadow: require('users/fancapacitacion1/MBAgua_C4:04-GITHUB/01_WATER_C4_2025/01-SURFACE/step-0-module-lowlands-cloudShadow'),
+  lowlands_tucumano: require('users/fancapacitacion1/MBAgua_C4:04-GITHUB/01_WATER_C4_2025/01-SURFACE/step-0-module-lowlands-tucumano'),  // por actualizar
+};
+
+var module_apply = modules.lowlands_cloudShadow
+
+// inclusion period
+var first_year= 1985;
+var last_year= 2025;
+
+// palette
+var palette_detec = 'paleta_2' // pal-1 - original  palette /  pal-2 - new palette  
+var pal = {
+  'paleta_1':['0000ff','009900','009900','ffffff','000000','ff0000','ff0000','c6c6c6','ffff00'],
+  'paleta_2':['0000ff','009900','5af100','ffffff','000000','ff0000','ff60c7','c6c6c6','ffff00'],
+}
+var vis_detec = pal[palette_detec]
+
+// Fuzzy threshold
+var paramfuzzy = {  
+  // used in methodolgy for lowlands (original) and Andes
+  shade_min : 75, 
+  shade_max : 85, 
+  
+  // used for lowlands
+  gv_soil_min : 5,  
+  gv_soil_max : 20,
+  
+  cloud_desc_min : 18, 
+  cloud_desc_max : 30,  
+   
+  cloud_asc_min : 0,
+  cloud_asc_max : 8,
+  
+  // used for Andes
+  gv_min : 0, 
+  gv_max : 5,
+
+  soil_min : 0, 
+  soil_max : 5,
+  
+  snow_min : 0,
+  snow_max : 50,
+}
+
+var paramClasif = {
+  
+  // probabilidad del mes analizado
+  slppost_hand: hand30_1000,   // hand90_1000 or hand30_1000 or slppost2
+  slppost_hand_corte: 3.5,     // 25   andes    // hand_corte para lowlands
+  p_img_month_gt: 0.67,  // 0.65 andes  
+  p_img_month_lte: 0.45,  // 0.55 andes  
+  
+  rios_corte_lte: 3,
+  p_rios_gte: 0.35, // se aplica a todas las probabilidades (p_month, p_month5, p_year)
+  
+  fill_gap_month_gt: 0.5,    // probabilidad del mes en una ventana de 4 años
+  fill_gap_month_lte: 0.45,   
+  
+  fill_gap_month5_gt: 0.5,   // probabilidad de una ventana de 5 meses
+  fill_gap_month5_lte: 0.45,  
+  
+  fill_gap_year: 0.6,        // probabilidad de todo el año
+  // fill_gap_month: 0.5,   // 0.55 andes // 0.5 amazonia
+
+  // water exclusion from detect
+  slope_gte: 20,
+  remove_lt: 0.35,   // 0.35 original, flexible para zonas de inundacion 
+  exclu_soil_gt: 8,  // valores bajos en amazonia, otros biomas puede ser mayor
+  exclu_cloud_gt: 40
+}
+
+
+/*
+****************************************************
+  SECTION 2: Layers
+****************************************************
+*/
+
+// var vis = { // Visualization per grid 
+//       Map_addLayer: true,
+//       listbandMonth: ['w_'+month]
+//   }
+
+var vis_image = {
+   opacity: 1,
+   bands: ['swir1', 'nir', 'red'],
+   gain: [0.08, 0.06, 0.2],
+   gamma: 0.5
+ };
+
+
+var col4_v1 = ee.ImageCollection("projects/mapbiomas-bolivia/assets/WATER/COLLECTION-4/01-SURFACE/E01-PROCESING/clasificacion-01");
+
+var regionVectorPath = "projects/mapbiomas-bolivia/assets/WATER/AUXILIARY_DATA/VECTOR/regiones_clasificacion_col4_buff2km";
+
+var region = ee.FeatureCollection(regionVectorPath)
+              .filter(ee.Filter.inList("id", regionId));
+
+var regionMask = ee.Image().paint(region,1)
+
+
+
+/*
+*
+*/
+//// Additional layers
+// var slppost2 = ee.Image("projects/mapbiomas-raisg/MOSAICOS/slppost2_30_v3");
+var shademask2_v3 = ee.Image("projects/mapbiomas-raisg/MOSAICOS/shademask2_v3");
+var Terrain = ee.Image('USGS/SRTMGL1_003');
+var slope = ee.Terrain.slope(Terrain);
+var clasif_pais = ee.Image('projects/mapbiomas-raisg/PRODUCTOS/BOLIVIA/COLECCION4/INTEGRACION/integracion-pais/BOLIVIA-4')
+var rios_secundarios = ee.FeatureCollection('projects/mapbiomas-bolivia/assets/WATER/AUXILIARY_DATA/VECTOR/rios_secundarios')
+
+
+
+var hand30_100 = ee.ImageCollection('users/gena/global-hand/hand-100')
+var paletteHand = ['023858', '006837', '1a9850', '66bd63', 'a6d96a', 'd9ef8b', 'ffffbf', 'fee08b', 'fdae61', 'f46d43', 'd73027'];
+var vis = {min: 1, max: 150, palette: paletteHand}
+Map.addLayer(hand30_1000, vis, 'HAND 1000, 30m (~1km2)', false)
+Map.addLayer(hand30_1000.gte(3), {min:0,max:1, palette:['ff0000','ffff00']}, 'hand30_1000 corte=3', false)
+
+
+/*
+****************************************************
+  SECTION 3: Main functions
+****************************************************
+*/
+
+// Probability computation 
+var shade_Fit = ee.Dictionary(ee.List([[paramfuzzy.shade_min,0],[paramfuzzy.shade_max,1]]).reduce(ee.Reducer.linearFit()));
+
+var gv_soil_Fit = ee.Dictionary(ee.List([[paramfuzzy.gv_soil_min,1],[paramfuzzy.gv_soil_max,0]]).reduce(ee.Reducer.linearFit()));
+var gv_Fit = ee.Dictionary(ee.List([[paramfuzzy.gv_min,1],[paramfuzzy.gv_max,0]]).reduce(ee.Reducer.linearFit()));
+var soil_Fit = ee.Dictionary(ee.List([[paramfuzzy.soil_min,1],[paramfuzzy.soil_max,0]]).reduce(ee.Reducer.linearFit()));
+
+var cloud_asc_Fit = ee.Dictionary(ee.List([[paramfuzzy.cloud_asc_min,0],[paramfuzzy.cloud_asc_max,1]]).reduce(ee.Reducer.linearFit()));
+var cloud_desc_Fit = ee.Dictionary(ee.List([[paramfuzzy.cloud_desc_min,1],[paramfuzzy.cloud_desc_max,0]]).reduce(ee.Reducer.linearFit()));
+var snow_Fit = ee.Dictionary(ee.List([[paramfuzzy.snow_min,1],[paramfuzzy.snow_max,0]]).reduce(ee.Reducer.linearFit()));
+
+var class_1_probs;
+
+if (methodology_fuzzy === 'andes'){
+  
+  class_1_probs = function (image) {
+    
+    // var gv_soil = image.select('gv').addBands(image.select('soil')).reduce(ee.Reducer.sum());
+
+    var cond_1 = image.select('shade').multiply(shade_Fit.getNumber('scale')).add(shade_Fit.getNumber('offset')).clamp(0, 1);
+    // var cond_2 = gv_soil.multiply(ee.Number(gv_soil_Fit.get('scale'))).add(ee.Number(gv_soil_Fit.get('offset'))).clamp(0, 1);
+    // var cond_3 = image.select('cloud').multiply(cloud_desc_Fit.getNumber('scale')).add(cloud_desc_Fit.getNumber('offset')).clamp(0, 1)
+    //               .addBands(
+    //               image.select('cloud').multiply(cloud_asc_Fit.getNumber('scale')).add(cloud_asc_Fit.getNumber('offset')).clamp(0, 1)  
+    //               ).reduce(ee.Reducer.min());
+    // var cond_4 = image.select('snow').multiply(snow_Fit.getNumber('scale')).add(snow_Fit.getNumber('offset')).clamp(0, 1);
+    
+    var cond_5 = image.select('gv').multiply(gv_Fit.getNumber('scale')).add(gv_Fit.getNumber('offset')).clamp(0, 1);
+    var cond_6 = image.select('soil').multiply(soil_Fit.getNumber('scale')).add(soil_Fit.getNumber('offset')).clamp(0, 1);
+
+    var image_prob = cond_1.addBands(cond_5).addBands(cond_6).reduce(ee.Reducer.mean()).rename('prob');
+  
+    return image_prob;
+  }
+  
+} else {
+  
+  class_1_probs = function (image) {
+    
+    var gv_soil = image.select('gv').addBands(image.select('soil')).reduce(ee.Reducer.sum());
+
+    var cond_1 = image.select('shade').multiply(shade_Fit.getNumber('scale')).add(shade_Fit.getNumber('offset')).clamp(0, 1);
+    var cond_2 = gv_soil.multiply(ee.Number(gv_soil_Fit.get('scale'))).add(ee.Number(gv_soil_Fit.get('offset'))).clamp(0, 1);
+    var cond_3 = image.select('cloud').multiply(cloud_desc_Fit.getNumber('scale')).add(cloud_desc_Fit.getNumber('offset')).clamp(0, 1)
+                  .addBands(
+                  image.select('cloud').multiply(cloud_asc_Fit.getNumber('scale')).add(cloud_asc_Fit.getNumber('offset')).clamp(0, 1)  
+                  ).reduce(ee.Reducer.min());
+
+    var image_prob = cond_1.addBands(cond_2).addBands(cond_3).reduce(ee.Reducer.mean()).rename('prob');
+    
+    return image_prob;
+  }
+}
+
+
+var water_y_m_func = function (year, moving_window, collection, p_year) {
+  
+  var p_img_month = p_img_month_func(year, moving_window, collection);
+  var p_5month = p_img_5month_func(year, moving_window, collection);
+  var p_month = p_month_4y_func(year, moving_window, collection);
+  // var p_year = p_year_func(year, collection);
+  
+  var fill_gap_5month = ee.Image(0).where(paramClasif.slppost_hand.gt(paramClasif.slppost_hand_corte).and(p_5month.gte(paramClasif.fill_gap_month5_gt)),1)
+                                   .where(paramClasif.slppost_hand.lte(paramClasif.slppost_hand_corte).and(p_5month.gte(paramClasif.fill_gap_month5_lte)),1) 
+                                   .where(rios_delgados.lte(paramClasif.rios_corte_lte).and(p_5month.gte(paramClasif.p_rios_gte)),1) 
+                                   .selfMask()
+  
+  var fill_gap_month_6y = ee.Image(0).where(paramClasif.slppost_hand.gt(paramClasif.slppost_hand_corte).and(p_month.gte(paramClasif.fill_gap_month_gt)),1)
+                                     .where(paramClasif.slppost_hand.lte(paramClasif.slppost_hand_corte).and(p_month.gte(paramClasif.fill_gap_month_lte)),1)
+                                     .where(rios_delgados.lte(paramClasif.rios_corte_lte).and(p_month.gte(paramClasif.p_rios_gte)),1) 
+                                     .selfMask()
+  
+  var fill_gap_year =  ee.Image(0).where(p_year.gte(paramClasif.fill_gap_year),1)
+                                  .where(rios_delgados.lte(paramClasif.rios_corte_lte).and(p_year.gte(paramClasif.p_rios_gte)),1) 
+                                  .selfMask();
+  
+  var detec = ee.Image(0).where(paramClasif.slppost_hand.gt(paramClasif.slppost_hand_corte).and(p_img_month.gte(paramClasif.p_img_month_gt)),1)
+                         .where(paramClasif.slppost_hand.lte(paramClasif.slppost_hand_corte).and(p_img_month.gte(paramClasif.p_img_month_lte)),1) 
+                         .where(rios_delgados.lte(paramClasif.rios_corte_lte).and(p_img_month.gte(paramClasif.p_rios_gte)),1) 
+
+  var deteccao = ee.Algorithms.If(p_img_month.bandNames().length().eq(1), 
+                                  detec, //0.67
+                                  ee.Image(0).rename("p_water").selfMask())
+  deteccao = ee.Image(deteccao);          
+  // Map.addLayer(deteccao,{},'deteccao',0)
+  // var remv = p_year.lt(0.2).selfMask();
+  var remv = p_year.lt(paramClasif.remove_lt)//.selfMask();
+  // Map.addLayer(remv,{},'remv',0)
+  
+  
+/////// Classification with inclusion and exclusion classes for observed and non-observed areas
+
+  // col 1-4
+  // var no_data = deteccao.add(1).unmask().eq(0).selfMask();
+  // var water = no_data.multiply(5).blend(deteccao).blend(gap).blend(remv.multiply(7));
+  
+  var month= moving_window
+  var start = ee.Date.fromYMD(year, month, 1);
+  var end = start.advance(1, 'month');
+  var col = Collection.filterDate(start, end).median()
+  var col_5m = mos_5month_func(year, moving_window, collection)
+  var col_m4y = mos_monthYears_func(year, moving_window, collection)
+  
+  var col_cloud = ee.Image(ee.Algorithms.If(col.bandNames().length().gt(0), 
+                                          col.select('cloud'), 
+                                          ee.Image(0).rename('cloud').selfMask()))
+  
+  // para llevar las nubes obvias  con alto cloud a no observado 
+  var data_cloud = col_cloud.gt(50).and(p_year.gt(0.5))
+  
+  var no_data = p_img_month.gt(0).add(1).unmask().eq(0).selfMask().blend(data_cloud.selfMask());
+  // Map.addLayer(no_data,{},'no_data',0)
+  
+  var gap_1 = fill_gap_5month.mask(deteccao.unmask(0).eq(0)).selfMask()
+  // Map.addLayer(gap_1,{},'gap fill_gap_5month',0)
+  
+  var deteccao_2f = deteccao.blend(gap_1).eq(1)
+  var gap_2 = fill_gap_month_6y.mask(deteccao_2f.unmask(0).eq(0)).selfMask();
+  // Map.addLayer(gap_2,{},'gap_2',0)
+  
+  var deteccao_3f = deteccao_2f.blend(gap_2).eq(1)
+  var gap_3 = fill_gap_year.mask(deteccao_3f.unmask(0).eq(0)).selfMask();
+  // Map.addLayer(gap_3,{},'gap_3',0)
+  
+  
+  // var water = deteccao.blend(no_data.multiply(5)).blend(gap.multiply(3)).blend(remv.multiply(7));
+  // var water = deteccao.blend(no_data.multiply(5)).blend(gap_1).blend(remv.multiply(7));
+  var water = remv.multiply(7).blend(no_data.multiply(5)).blend(deteccao.selfMask());
+  water = water.where(water.eq(5).and(gap_1.eq(1)),3).where(water.eq(5).and(p_5month.lt(0.25)),7)
+  water = water.where(water.eq(5).and(gap_2.eq(1)),3).where(water.eq(5).and(p_month.lt(0.25)),7)
+  water = water.where(water.eq(5).and(gap_3.eq(1)),3).where(water.eq(5).and(p_year.lt(0.25)),7)
+  
+  
+  // var month= moving_window
+  // var start = ee.Date.fromYMD(year, month, 1);
+  // var end = start.advance(1, 'month');
+  // var col = Collection.filterDate(start, end).median()
+  // var col_5m = mos_5month_func(year, moving_window, collection)
+  
+  water = water.where(water.eq(0),4)
+  water = ee.Algorithms.If(col.bandNames().length().gt(0), 
+                          water.where(col.select(0).and(water.eq(3)),2),
+                          water)
+  water = ee.Image(water)     
+  
+  water = ee.Algorithms.If(col.bandNames().length().gt(0), 
+                          water.where(col.select(0).and(water.eq(7)),6),
+                          water)
+  water = ee.Image(water)
+  
+  var col_soil = ee.Image(ee.Algorithms.If(col.bandNames().length().gt(0), 
+                                           col.select('soil'), 
+                                           ee.Image(0).rename('soil').selfMask()))
+
+  // var col_gv = ee.Image(ee.Algorithms.If(col.bandNames().length().gt(0), 
+  //                                         col.select('gv'), 
+  //                                         ee.Image(0).rename('gv').selfMask()))
+
+  // var col_cloud = ee.Image(ee.Algorithms.If(col.bandNames().length().gt(0), 
+  //                                         col.select('cloud'), 
+  //                                         ee.Image(0).rename('cloud').selfMask()))
+  
+  var col5m_cloud = ee.Image(ee.Algorithms.If(col_5m.bandNames().length().gt(0), 
+                                          col_5m.select('cloud'), 
+                                          ee.Image(0).rename('cloud').selfMask()))
+
+  var colm4y_cloud = ee.Image(ee.Algorithms.If(col_m4y.bandNames().length().gt(0), 
+                                          col_m4y.select('cloud'), 
+                                          ee.Image(0).rename('cloud').selfMask()))
+
+
+  // Enmascaramiento por pendiente y sombra de pendiente
+  water = water.where(water.eq(1).or(water.eq(2)).or(water.eq(3)).and(shademask2_v3.eq(1)),8)
+              // .where(water.eq(1).or(water.eq(2)).or(water.eq(3)).and(slope.gte(paramClasif.slope_gte)),9)
+               .where(water.eq(1).or(water.eq(2)).or(water.eq(3)).and(col_soil.gt(paramClasif.exclu_soil_gt)),4)
+               .where(water.eq(1).or(water.eq(2)).or(water.eq(3)).and(col_cloud.gt(paramClasif.exclu_cloud_gt).and(p_year.lt(0.3))),4)
+               .where(water.eq(1).or(water.eq(2)).or(water.eq(3)).and(col5m_cloud.gt(paramClasif.exclu_cloud_gt).and(p_year.lt(0.3))),4)
+               .where(water.eq(1).or(water.eq(2)).or(water.eq(3)).and(colm4y_cloud.gt(paramClasif.exclu_cloud_gt).and(p_year.lt(0.3))),4)
+              // .where(water.eq(1).or(water.eq(2)).or(water.eq(3)).and(p_year.lt(0.1)),4)
+  
+  water = ee.Image(ee.Algorithms.If(moving_window.eq(8).or(moving_window.eq(9)).or(moving_window.eq(10)), 
+                                    // water.where(water.eq(1).or(water.eq(2)).or(water.eq(3)).and(p_year.lt(0.5)),4), 
+                                    water.where(water.eq(1).or(water.eq(2)).or(water.eq(3)).and(p_year.lt(0.45)),4), 
+                                    water))
+  
+  water = ee.Image(ee.Algorithms.If(moving_window.eq(7).or(moving_window.eq(11)), 
+                                    water.where(water.eq(1).or(water.eq(2)).or(water.eq(3)).and(p_year.lt(0.35)),4), 
+                                    water))
+  
+  // inclusion de agua casi permanente en el observado
+  water = water.where(water.eq(4).and(p_year.gt(0.75)),2)
+  water = water.where(water.eq(6).and(p_year.gt(0.75)),2)
+  water = water.where(water.eq(7).and(p_year.gt(0.75)),2)
+  water = water.where(water.eq(2).and(col_soil.gt(12)),4)  // para los bancos de arena
+  // water = water.where(water.eq(1).or(water.eq(2)).or(water.eq(3)).and(col_soil.gt(15)),4)  // para los bancos de arena
+  
+  return {'water':water,
+          'p_img_month':p_img_month} ;
+};
+
+
+/*
+****************************************************
+  SECTION 4: Apply classification 
+****************************************************
+*/
+
+var get_Collection = module_apply.get_Collection2;
+var Collection = get_Collection(region,cloud_cover,years);
+print('Collection size', Collection.size())
+
+// Para filtrar imagenes no deseadas
+var escenasExcluir = ee.List([
+  // 'LT05_230073_20101109', // chaco 2010
+  // 'LT05_232069_19870905', // Moxos 1987-9
+  
+  // Moxos 2024-9
+  'LC08_231069_20240919',
+  'LC08_231070_20240919',
+  'LC08_232069_20240910',
+  'LC08_233069_20240901', 
+  'LC08_233070_20240901',
+  'LC08_233070_20240917',
+  'LC09_231070_20240911',
+  'LC09_231070_20240927',
+  'LC09_232069_20240918',
+  'LC09_232070_20240902',
+  'LC09_232070_20240918',
+  'LC09_233068_20240909', 
+  'LC09_233069_20240909',
+  'LC08_232070_20240910',
+  
+  'LC08_001069_20240908',
+  'LC09_001069_20240916',
+  'LC08_001067_20240908',
+  'LC08_001068_20240908',
+  'LC09_001067_20240916',
+  'LC09_001068_20240916',
+  'LC08_233067_20240917',
+  'LC09_233067_20240909',
+  
+  // SC 2024-9
+  'LC08_231070_20240919',
+  'LC08_231071_20240903',
+  'LC08_231071_20240919',
+  'LC09_230071_20240904',
+  'LC09_231070_20240911',
+  'LC09_231070_20240927',
+  'LC09_231071_20240911',
+  ]);
+
+Collection = Collection.filter(ee.Filter.inList('real_id', escenasExcluir).not())
+print('Collection size filtrada', Collection.size())
+
+
+
+for (var i=0; i<years.length; i++) {
+  var year = years[i];
+  
+  var p_year = p_year_func(year, Collection);
+  
+  var clasifV1 = col4_v1.filter(ee.Filter.eq('year', year)).mosaic();
+  
+  var month_name = ['w_1','w_2', 'w_3','w_4','w_5','w_6','w_7','w_8','w_9','w_10','w_11', 'w_12']
+  var water_y = ee.Image().select([])
+  var water_p_img_month = ee.Image().select([])
+  
+  month_name.forEach(function(name){
+          var num_month = ee.Number.parse((name).split('_')[1]);
+          // water_y = water_y.addBands(water_y_m_func(year, num_month, Collection, p_year).water.rename(name))
+          // water_p_img_month = water_p_img_month.addBands(water_y_m_func(year, num_month, Collection, p_year).p_img_month.rename(name))
+          var water_month = water_y_m_func(year, num_month, Collection, p_year)
+          water_y = water_y.addBands(water_month.water.rename(name))
+          water_p_img_month = water_p_img_month.addBands(water_month.p_img_month.rename(name))
+        })
+
+  var image = water_y//.updateMask(regionMask)
+    .set('year', year)
+    .set('region', regionId)
+    .set('version', param_export.version)
+    .set('pais', pais_name)
+    .set('step', '1-classification')
+    
+  var prob = water_p_img_month//.updateMask(regionMask)
+
+
+  listbandMonth.forEach(function(bandMonth){
+      var month= parseInt(bandMonth.split('_')[1])
+      var start = ee.Date.fromYMD(year, month, 1);
+      var end = start.advance(1, 'month');
+      
+      if(param_export.exportAgua){
+        print('exportando region ' + regionId + ' ' + year)
+      }
+      else{
+      Map.addLayer(p_year,{"min":0,"max":1,"palette":['ff9b97','white','f1ff00']},'p_year '+year,false)
+      Map.addLayer(Collection.filterBounds(region).filterDate(start, end).median()/*.updateMask(regionMask)*/,vis_image,'mosaic-2: '+year+'-'+month,false);
+      Map.addLayer(Collection.filterBounds(region).filterDate(start, end).median()/*.updateMask(regionMask)*/,{"bands":["swir1","nir","red"],"min":200,"max":4000},'mosaic: '+year+'-'+month,false);
+      // Map.addLayer(Collection.filterBounds(region).filterDate(start, end).median().select('shade'),{"min":0,"max":100, palette:['pink','white','yellow']},'mosaic shade: '+year+'-'+month,false);
+      Map.addLayer(Collection.filterBounds(region).filterDate(start, end).median().select('cloud'),{"min":0,"max":8, palette:['pink','white','yellow']},'mosaic cloud: '+year+'-'+month,false);
+      // Map.addLayer(Collection.filterBounds(region).filterDate(start, end).median().select('gv'),{"min":0,"max":30, palette:['pink','white','yellow']},'mosaic gv: '+year+'-'+month,false);
+      Map.addLayer(Collection.filterBounds(region).filterDate(start, end).median().select('soil'),{"min":0,"max":30, palette:['pink','white','yellow']},'mosaic soil: '+year+'-'+month,false);
+      Map.addLayer(prob.select(bandMonth),{"min":0,"max":0.8,"palette":['ff451b','ffc218','fff80c','08ffe8','042eff'] },'prob-'+bandMonth,false);
+      Map.addLayer(clasifV1.select(bandMonth),{"min":1,"max":9,"palette":vis_detec},'clasif-v1-'+year+'-'+bandMonth,false); 
+
+      Map.addLayer(image.select(bandMonth),{"min":1,"max":9,"palette":vis_detec},'clasif-new-'+year+'-'+bandMonth,false); 
+      }
+  });
+ 
+
+  var img_input_freq = image.gte(1).and(image.lte(3)).selfMask()
+                            .reduce(ee.Reducer.sum());
+  
+  var img_input = img_input_freq.gte(6).selfMask();
+  
+  var colorRamp = ['ffffff','02ffe8','0417ff','000da7'];
+  
+  Map.addLayer (img_input_freq, {palette: colorRamp, min:0, max:12}, 'FREQUENCIA - '+year,false);
+  // Map.addLayer (img_input, {palette: 'blue'}, 'annual',false)
+  
+  
+  if (param_export.exportAgua){
+    Export.image.toAsset({
+      image: image.updateMask(regionMask).byte(), 
+      description: 'water_classif_' + year + '_' + regionId + '_' + param_export.version, 
+      assetId: param_export.asset_path + '/class_water_' + year + '_' + regionId + '_' + param_export.version,
+      region: region.first().geometry().bounds(), 
+      scale: 30, 
+      pyramidingPolicy: {
+        '.default': 'mode'
+    },
+      maxPixels: 1e13
+    })
+  }
+}
+
+
+// =================================================================================
+// Extra visualisations
+
+
+Map.addLayer(Terrain,{},'Altitude',false)
+Map.addLayer(rios_delgados.selfMask(),{min:2, max:6, palette:['cyan','yellow','white','magenta','black']},'rios_delgados',false)
+
+
+Map.addLayer(region.style({fillColor:'00000000'}), {}, 'region',false);
+Map.addLayer(ee.FeatureCollection(regionVectorPath).style({fillColor:'00000000',color:'yellow'}), {}, 'regiones',false);
+Map.addLayer(rios_secundarios, {}, 'rios_secundarios',false);
+
+
+
+
+
+/* 
+==============================
+  Legend
+==============================
+*/ 
+var legend = ui.Panel({
+  style: {
+    position: 'bottom-left',
+    padding: '8px 15px'
+  }
+  
+});
+ 
+var legendTitle = ui.Label({
+  value: 'Leyenda',
+  style: {
+    fontWeight: 'bold',
+    fontSize: '16px',
+    margin: '0 0 4px 0',
+    padding: '0'
+    }
+});
+ 
+legend.add(legendTitle);
+var texinfo = ui.Label({
+  value: 'Clasificación de agua',
+  style: {
+    fontSize: '10px',
+    margin: '0 0 4px 0',
+    padding: '0'
+    }
+});
+legend.add(texinfo);
+
+var makeRow = function(color, name) {
+       var colorBox = ui.Label({ 
+        style: {
+          backgroundColor: '#' + color,
+          padding: '8px',
+          margin: '0 0 4px 0'
+        }
+      });
+ 
+var description = ui.Label({
+        value: name,
+        style: {margin: '0 0 4px 6px'}
+      });
+      return ui.Panel({
+        widgets: [colorBox, description],
+        layout: ui.Panel.Layout.Flow('horizontal')
+      });
+};
+
+var Elemento =[
+  [vis_detec[0],'C1-Agua detectada'],
+  [vis_detec[1],'C2-Agua Incluida obs'],
+  [vis_detec[2],'C3-Agua Incluida no obs'],
+  [vis_detec[3],'C4-No Agua'],
+  [vis_detec[4],'C5-No observado'],
+  [vis_detec[5],'C6-Exclusión obs'],
+  [vis_detec[6],'C7-Exclusión no obs'],
+  [vis_detec[7],'C8-Agua en sombra'],
+  [vis_detec[8],'C9-Agua en pendiente']
+   ]
+  
+Elemento.forEach(function(ele){
+  legend.add(makeRow(ele[0], ele[1]))
+})
+Map.add(legend);
+
+  
+  
+/* 
+==============================
+  Auxiliar functions
+==============================
+*/ 
+
+// monthly probability
+function p_img_month_func (year, moving_window, processed_col) {
+
+  var start = ee.Date.fromYMD(year, moving_window, 1);
+  var end = start.advance(1, 'month');
+
+  var imgs_prob = processed_col
+                  .filterDate(start, end)
+                  .map(class_1_probs);
+  
+  // var prob_class_1 = imgs_prob.median();
+  
+  var prob_class_1 = ee.Image(
+    ee.Algorithms.If(
+      imgs_prob.size().gt(0),
+      imgs_prob.median(),
+      ee.Image.constant(0).rename('p_water').selfMask()
+    )
+  );
+  
+  return prob_class_1.rename('p_water');
+};
+
+// Annual probability
+function p_year_func(year, processed_col) {
+
+  var months = ee.List.sequence(1, 12);
+
+  var annual_freq = ee.ImageCollection.fromImages(months.map(function(mes) {
+    var start = ee.Date.fromYMD(year, mes, 1);
+    var end = start.advance(1, 'month');
+    
+    var imgs_prob = processed_col.filterDate(start, end).map(class_1_probs).median()
+
+    return ee.Image(ee.Algorithms.If(imgs_prob.bandNames().length().gt(0), 
+                          imgs_prob.float(),
+                          ee.Image(0).float().rename('prob').selfMask()))
+  }));
+
+  return annual_freq.mean().rename('p_year');
+}
+
+
+function p_month_4y_func(year, moving_window, processed_col) {
+
+  var moving_years = ee.List.sequence(-2, 2);
+  
+  var month_freq_col = ee.ImageCollection.fromImages(moving_years.map(function(moving_year) {
+
+    var ano = ee.Number(year).add(moving_year).max(first_year).min(last_year)
+    
+    var start = ee.Date.fromYMD(ano, moving_window, 1);
+    var end = start.advance(1, 'month');
+    
+    var imgs_prob = processed_col.filterDate(start, end).map(class_1_probs).mean();
+    
+    return ee.Image(ee.Algorithms.If(imgs_prob.bandNames().length().gt(0), 
+                          imgs_prob.float(), 
+                          ee.Image(0).float().rename('prob').selfMask()
+      ));
+  }));
+
+  return month_freq_col.median().rename('p_month');
+}
+
+
+function p_img_5month_func (year, moving_window, processed_col) {
+  
+  var current_date = ee.Date.fromYMD(year, moving_window, 1);
+  
+  var start = current_date.advance(-2, 'month');
+  var end = current_date.advance(2, 'month');
+
+  var imgs_prob = processed_col
+                  .filterDate(start, end)
+                  .map(class_1_probs)
+                  .median();
+  
+  return ee.Image(ee.Algorithms.If(imgs_prob.bandNames().length().gt(0), 
+                          imgs_prob.float(), 
+                          ee.Image(0).float().rename('p_water_5m').selfMask()
+                          ))
+};
+
+
+
+// MOsaicos month-years, 5months
+function mos_5month_func (year, moving_window, processed_col) {
+  
+  var current_date = ee.Date.fromYMD(year, moving_window, 1);
+  
+  var start = current_date.advance(-2, 'month');
+  var end = current_date.advance(2, 'month');
+
+  var imgs_prob = processed_col
+                  .filterDate(start, end)
+                  .median();
+  
+  return imgs_prob;
+};
+
+
+function mos_monthYears_func(year, moving_window, processed_col) {
+  var moving_years = ee.List.sequence(-2, 2);
+  
+  var col_list = moving_years.map(function(moving_year) {
+    var ano = ee.Number(year).add(moving_year).max(first_year).min(last_year);
+    var start = ee.Date.fromYMD(ano, moving_window, 1);
+    var end = start.advance(1, 'month');
+    
+    return processed_col.filterDate(start, end);
+  });
+
+  var mos_month = ee.ImageCollection(ee.FeatureCollection(col_list).flatten());
+
+  return mos_month.median();
+}
